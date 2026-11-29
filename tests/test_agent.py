@@ -1,8 +1,9 @@
 """Tests for Project 2: Guardrailed Support Agent."""
 
+from pathlib import Path
 from fastapi.testclient import TestClient
 
-from agent import GuardrailedSupportAgent, TicketInput, create_agent_app
+from agent import FileCheckpointStore, GuardrailedSupportAgent, TicketInput, create_agent_app, redact_pii
 
 
 def test_agent_loop_injection_and_hitl() -> None:
@@ -40,6 +41,18 @@ def test_agent_loop_injection_and_hitl() -> None:
     assert high_val.status == "pending_approval"
     approved = agent.approve("T-3", reviewer="kushagra.gupta")
     assert approved.status == "completed_auto_refund"
+    assert agent.approve("T-3", reviewer="kushagra.gupta").status == "completed_auto_refund"
+    assert "a***@example.com" in redact_pii("Contact ananya@example.com card 4111-2222-3333-4444")
+    assert "4111-****-4444" in redact_pii("Contact ananya@example.com card 4111-2222-3333-4444")
+
+
+def test_file_checkpoint_store_persists(tmp_path: Path) -> None:
+    ckpt = tmp_path / "checkpoints.json"
+    a1 = GuardrailedSupportAgent(checkpoints=FileCheckpointStore(ckpt))
+    a1.run(TicketInput(ticket_id="T-PERSIST", order_id="ORD-1002", message="damaged"))
+    a2 = GuardrailedSupportAgent(checkpoints=FileCheckpointStore(ckpt))
+    loaded = a2.checkpoints.load("T-PERSIST")
+    assert loaded is not None and loaded.status == "pending_approval"
 
 
 def test_agent_api() -> None:

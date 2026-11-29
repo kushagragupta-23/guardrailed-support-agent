@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
+from pathlib import Path
 from typing import Dict, List, Literal, Optional
+
+EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+CARD_RE = re.compile(r"\b(\d{4})(?:[\s-]?\d{4}){2}[\s-]?(\d{4})\b")
+
+
+def redact_pii(text: str) -> str:
+    """Mask email usernames and middle digits of card numbers before exporting audit logs."""
+    masked = EMAIL_RE.sub(r"\1***\3", text)
+    return CARD_RE.sub(r"\1-****-\2", masked)
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
@@ -68,6 +79,23 @@ class CheckpointStore:
 
     def list_all(self) -> List[AgentState]:
         return [s.model_copy(deep=True) for s in self._store.values()]
+
+
+class FileCheckpointStore(CheckpointStore):
+    """JSON-file-backed durable checkpoint store (drop-in replacement for Redis)."""
+
+    def __init__(self, file_path: Path) -> None:
+        super().__init__()
+        self.file_path = file_path
+        if self.file_path.exists():
+            raw = json.loads(self.file_path.read_text(encoding="utf-8"))
+            self._store = {k: AgentState.model_validate(v) for k, v in raw.items()}
+
+    def save(self, state: AgentState) -> None:
+        super().save(state)
+        self.file_path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = {k: v.model_dump() for k, v in self._store.items()}
+        self.file_path.write_text(json.dumps(serialized, indent=2) + "\n", encoding="utf-8")
 
 
 class GuardrailedSupportAgent:
@@ -169,6 +197,8 @@ class GuardrailedSupportAgent:
         state = self.checkpoints.load(ticket_id)
         if state is None:
             raise KeyError(f"Unknown ticket_id: {ticket_id}")
+        if state.status == "completed_auto_refund" and state.approved_by == reviewer:
+            return state
         if state.status != "pending_approval":
             raise ValueError(f"Ticket {ticket_id} is in status '{state.status}', not 'pending_approval'")
         state.approved_by = reviewer
@@ -234,7 +264,11 @@ def create_agent_app() -> FastAPI:
                 "requires_human_approval": state.requires_human_approval,
                 "approved_by": state.approved_by,
             },
-            "spans": [s.model_dump() for s in state.trace],
+            "spans": [
+                {**s.model_dump(), "detail": redact_pii(s.detail)}
+                for s in state.trace
+            ],
+            "resolution_note": redact_pii(state.resolution_note),
         }
 
     @app.post("/tickets/{ticket_id}/approve", response_model=AgentState)
