@@ -52,6 +52,10 @@ def test_agent_api() -> None:
     assert r.status_code == 200
     assert r.json()["status"] == "pending_approval"
     assert client.get("/tickets/T-API").status_code == 200
+    assert len(client.get("/tickets").json()) == 1
+    audit = client.get("/tickets/T-API/audit")
+    assert audit.status_code == 200
+    assert audit.json()["guardrails"]["requires_human_approval"] is True
     rej = client.post("/tickets/T-API/reject?reviewer=kushagra.gupta&reason=Out%20of%20window")
     assert rej.status_code == 200
     assert rej.json()["status"] == "rejected"
