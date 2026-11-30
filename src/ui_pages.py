@@ -111,4 +111,5 @@ $('run-btn').addEventListener('click', runAgent); $('audit-btn').addEventListene
         ],
         accent="#f59e0b",
         accent_2="#ef4444",
+        theme="agent",
     )
