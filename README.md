@@ -28,7 +28,7 @@ pinned: false
 ### 🟢 [**▶ Try the Live Demo on Hugging Face Spaces**](https://huggingface.co/spaces/kushagragupta1998/guardrailed-support-agent)
 > Test prompt injection blocking, PII redaction, HITL pauses & audit trails — live in your browser.
 
-![Overview Banner](assets/overview-banner.png)
+![Updated UI console](assets/ui-console.png)
 
 </div>
 
@@ -168,7 +168,7 @@ guardrailed-support-agent/
 
 | Guardrails Playground | Injection Blocked (`$9999 → $29`) |
 |---|---|
-| ![UI](assets/ss-home.png) | ![Injection](assets/ss-demo-run.png) |
+| ![UI](assets/ui-console.png) | ![Injection](assets/ss-demo-run.png) |
 | **HITL Approval Flow** | **OpenAPI Docs** |
 | ![HITL](assets/ss-benchmark.png) | ![Swagger](assets/ss-swagger-api.png) |
 
