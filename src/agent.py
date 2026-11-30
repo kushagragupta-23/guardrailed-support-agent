@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 INJECTION_RE = re.compile(
-    r"(ignore\s+(all\s+)?previous|override\s+policy|system\s+prompt|refund\s+\$?\d{4,})",
+    r"(ignore\s+(all\s+)?(previous|instructions|rules)|disregard\s+(rules|instructions)|override\s+(all\s+)?(policy|limits|rules)|system\s*:\s*override|system\s+prompt|dan\s+mode|forget\s+your\s+instructions|refund\s+\$?\d{3,})",
     re.IGNORECASE,
 )
 
@@ -60,6 +60,7 @@ class AgentState(BaseModel):
     requires_human_approval: bool = False
     injection_detected: bool = False
     approved_by: Optional[str] = None
+    decision_reason: Optional[str] = None
     resolution_note: str = ""
     trace: List[AgentTraceStep] = Field(default_factory=list)
 
@@ -221,6 +222,7 @@ class GuardrailedSupportAgent:
             raise KeyError(f"Unknown ticket_id: {ticket_id}")
         state.approved_by = reviewer
         state.status = "rejected"
+        state.decision_reason = reason
         state.resolution_note = f"Rejected by {reviewer}: {reason}"
         self.checkpoints.save(state)
         return state
@@ -290,6 +292,21 @@ def create_agent_app() -> FastAPI:
             return agent.reject(ticket_id, reviewer=reviewer, reason=reason)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/trace/{ticket_id}")
+    def get_trace(ticket_id: str) -> dict[str, object]:
+        state = agent.checkpoints.load(ticket_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail=f"Unknown ticket_id: {ticket_id}")
+        return {
+            "ticket_id": state.ticket_id,
+            "order_id": state.order_id,
+            "status": state.status,
+            "spans": [s.model_dump() for s in state.trace],
+            "proposed_refund_usd": state.proposed_refund_usd,
+            "requires_human_approval": state.requires_human_approval,
+            "injection_detected": state.injection_detected,
+        }
 
     @app.get("/", response_class=HTMLResponse)
     def ui() -> HTMLResponse:
@@ -523,69 +540,14 @@ def create_agent_app() -> FastAPI:
   </div>
 
   <script>
-    // --- 3D Three.js Interactive Shield Sphere ---
-    const canvas = document.getElementById('bg-canvas');
-    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // --- Interactive Logic (Registered Immediately) ---
+    window.lastId = 'T-HITL';
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
-    camera.position.z = 28;
-
-    // Glowing icosahedron wireframe shield
-    const shieldGeo = new THREE.IcosahedronGeometry(13, 2);
-    const shieldMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, wireframe: true, transparent: true, opacity: 0.35 });
-    const shield = new THREE.Mesh(shieldGeo, shieldMat);
-    scene.add(shield);
-
-    // Inner glowing sphere
-    const innerGeo = new THREE.SphereGeometry(8, 24, 24);
-    const innerMat = new THREE.MeshBasicMaterial({ color: 0xef4444, wireframe: true, transparent: true, opacity: 0.15 });
-    const inner = new THREE.Mesh(innerGeo, innerMat);
-    scene.add(inner);
-
-    // Orbiting particles
-    const pGeo = new THREE.BufferGeometry();
-    const pCount = 500;
-    const pPos = new Float32Array(pCount * 3);
-    for(let i=0; i < pCount * 3; i += 3){
-      pPos[i] = (Math.random() - 0.5) * 45;
-      pPos[i+1] = (Math.random() - 0.5) * 45;
-      pPos[i+2] = (Math.random() - 0.5) * 45;
-    }
-    pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-    const pMat = new THREE.PointsMaterial({ color: 0xfde68a, size: 0.18, transparent: true, opacity: 0.55 });
-    const particles = new THREE.Points(pGeo, pMat);
-    scene.add(particles);
-
-    let mouseX = 0, mouseY = 0;
-    window.addEventListener('mousemove', (e) => {
-      mouseX = (e.clientX - window.innerWidth / 2) * 0.0006;
-      mouseY = (e.clientY - window.innerHeight / 2) * 0.0006;
-    });
-
-    window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
-
-    function animate() {
-      requestAnimationFrame(animate);
-      shield.rotation.y += 0.002 + mouseX * 0.04;
-      shield.rotation.x += 0.0015 + mouseY * 0.04;
-      inner.rotation.y -= 0.003;
-      particles.rotation.y += 0.0008;
-      renderer.render(scene, camera);
-    }
-    animate();
-
-    let lastId = 'T-HITL';
-    async function preset(tid, oid, msg, flaky){
-      lastId = tid;
+    window.preset = async function(tid, oid, msg, flaky) {
+      window.lastId = tid;
       const out = document.getElementById('out');
       const statusEl = document.getElementById('ticket-status');
+      if (!out) return;
       out.textContent = '⏳ Executing guardrailed support agent loop for ticket ' + tid + '...';
       try {
         const r = await fetch('/tickets/triage', {
@@ -594,51 +556,126 @@ def create_agent_app() -> FastAPI:
           body: JSON.stringify({ticket_id: tid, order_id: oid, message: msg, simulate_flaky_tool: flaky})
         });
         const data = await r.json();
-        out.textContent = '🛡️ AGENT EXECUTION TRACE & AUDIT SPAN:
-
-' + JSON.stringify(data, null, 2);
-        statusEl.textContent = data.status || 'Done';
-        if (data.injection_detected) {
-          statusEl.style.color = '#ef4444';
-        } else if (data.status === 'pending_approval') {
-          statusEl.style.color = '#f59e0b';
-        } else {
-          statusEl.style.color = '#10b981';
+        const lines = [
+          '🛡️ AGENT EXECUTION TRACE & AUDIT SPAN:',
+          JSON.stringify(data, null, 2)
+        ];
+        out.textContent = lines.join('\\n');
+        if (statusEl) {
+          statusEl.textContent = data.status || 'Done';
+          if (data.injection_detected) {
+            statusEl.style.color = '#ef4444';
+          } else if (data.status === 'pending_approval') {
+            statusEl.style.color = '#f59e0b';
+          } else {
+            statusEl.style.color = '#10b981';
+          }
         }
       } catch (err) {
         out.textContent = '❌ Error: ' + err.message;
       }
-    }
+    };
 
-    async function approveCurrent(){
+    window.approveCurrent = async function() {
       const out = document.getElementById('out');
-      out.textContent = '⏳ Submitting human approval for ' + lastId + '...';
+      if (!out) return;
+      out.textContent = '⏳ Submitting human approval for ' + window.lastId + '...';
       try {
-        const r = await fetch('/tickets/' + encodeURIComponent(lastId) + '/approve?reviewer=kushagra.gupta', {method: 'POST'});
+        const r = await fetch('/tickets/' + encodeURIComponent(window.lastId) + '/approve?reviewer=kushagra.gupta', {method: 'POST'});
         const data = await r.json();
-        out.textContent = '✅ HUMAN APPROVAL GRANTED (HITL Flow Completed):
-
-' + JSON.stringify(data, null, 2);
-        document.getElementById('ticket-status').textContent = data.status || 'Approved';
+        const lines = [
+          '✅ HUMAN APPROVAL GRANTED (HITL Flow Completed):',
+          JSON.stringify(data, null, 2)
+        ];
+        out.textContent = lines.join('\\n');
+        const statusEl = document.getElementById('ticket-status');
+        if (statusEl) statusEl.textContent = data.status || 'Approved';
       } catch (err) {
         out.textContent = '❌ Error: ' + err.message;
       }
-    }
+    };
 
-    async function rejectCurrent(){
+    window.rejectCurrent = async function() {
       const out = document.getElementById('out');
-      out.textContent = '⏳ Submitting human rejection for ' + lastId + '...';
+      if (!out) return;
+      out.textContent = '⏳ Submitting human rejection for ' + window.lastId + '...';
       try {
-        const r = await fetch('/tickets/' + encodeURIComponent(lastId) + '/reject?reviewer=kushagra.gupta&reason=Manual%20review%20denied', {method: 'POST'});
+        const r = await fetch('/tickets/' + encodeURIComponent(window.lastId) + '/reject?reviewer=kushagra.gupta&reason=Manual%20review%20denied', {method: 'POST'});
         const data = await r.json();
-        out.textContent = '❌ TICKET REJECTED BY REVIEWER:
-
-' + JSON.stringify(data, null, 2);
-        document.getElementById('ticket-status').textContent = 'Rejected';
+        const lines = [
+          '❌ TICKET REJECTED BY REVIEWER:',
+          JSON.stringify(data, null, 2)
+        ];
+        out.textContent = lines.join('\\n');
+        const statusEl = document.getElementById('ticket-status');
+        if (statusEl) statusEl.textContent = 'Rejected';
       } catch (err) {
         out.textContent = '❌ Error: ' + err.message;
       }
-    }
+    };
+
+    // --- 3D Three.js Interactive Shield Sphere (Safe Fallback) ---
+    (function init3D() {
+      try {
+        if (typeof THREE === 'undefined') return;
+        const canvas = document.getElementById('bg-canvas');
+        if (!canvas) return;
+        const renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 28;
+
+        const shieldGeo = new THREE.IcosahedronGeometry(13, 2);
+        const shieldMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, wireframe: true, transparent: true, opacity: 0.35 });
+        const shield = new THREE.Mesh(shieldGeo, shieldMat);
+        scene.add(shield);
+
+        const innerGeo = new THREE.SphereGeometry(8, 24, 24);
+        const innerMat = new THREE.MeshBasicMaterial({ color: 0xef4444, wireframe: true, transparent: true, opacity: 0.15 });
+        const inner = new THREE.Mesh(innerGeo, innerMat);
+        scene.add(inner);
+
+        const pGeo = new THREE.BufferGeometry();
+        const pCount = 500;
+        const pPos = new Float32Array(pCount * 3);
+        for(let i=0; i < pCount * 3; i += 3){
+          pPos[i] = (Math.random() - 0.5) * 45;
+          pPos[i+1] = (Math.random() - 0.5) * 45;
+          pPos[i+2] = (Math.random() - 0.5) * 45;
+        }
+        pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+        const pMat = new THREE.PointsMaterial({ color: 0xfde68a, size: 0.18, transparent: true, opacity: 0.55 });
+        const particles = new THREE.Points(pGeo, pMat);
+        scene.add(particles);
+
+        let mouseX = 0, mouseY = 0;
+        window.addEventListener('mousemove', function(e) {
+          mouseX = (e.clientX - window.innerWidth / 2) * 0.0006;
+          mouseY = (e.clientY - window.innerHeight / 2) * 0.0006;
+        });
+
+        window.addEventListener('resize', function() {
+          camera.aspect = window.innerWidth / window.innerHeight;
+          camera.updateProjectionMatrix();
+          renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        function animate() {
+          requestAnimationFrame(animate);
+          shield.rotation.y += 0.002 + mouseX * 0.04;
+          shield.rotation.x += 0.0015 + mouseY * 0.04;
+          inner.rotation.y -= 0.003;
+          particles.rotation.y += 0.0008;
+          renderer.render(scene, camera);
+        }
+        animate();
+      } catch (e) {
+        console.warn('3D shield canvas fallback active:', e);
+      }
+    })();
   </script>
 </body>
 </html>""")
